@@ -4,6 +4,7 @@ import numpy as np
 from PIL import Image
 from datetime import datetime
 import os
+import tempfile
 
 # ==========================================
 # 1. TẢI MÔ HÌNH AI (39 Classes)
@@ -28,24 +29,35 @@ class_names = [
     'ZZ_Khong_Phai_La_Cay'
 ]
 
-# Từ điển ánh xạ (Mapping) bệnh với phác đồ điều trị
+# Từ điển ánh xạ (Mapping) đầy đủ 100% các nhóm bệnh sang phác đồ điều trị
 treatment_dict = {
     "Khỏe mạnh": "🌱 Cây đang phát triển tốt! Tiếp tục duy trì chế độ dinh dưỡng, tưới tiêu hợp lý và thường xuyên theo dõi để phòng bệnh.",
-    "Bệnh sương mai": "💧 Cắt bỏ và tiêu hủy lá bệnh. Tránh tưới nước vào chiều tối. Phun thuốc trừ nấm chứa hoạt chất Mancozeb hoặc Metalaxyl.",
-    "Bệnh phấn trắng": "🌬️ Đảm bảo vườn thông thoáng. Sử dụng thuốc trừ nấm gốc lưu huỳnh hoặc thuốc sinh học chiết xuất tỏi/neem.",
-    "Bệnh gỉ sắt": "🍂 Thu bản lá rụng và tiêu hủy. Phun thuốc đặc trị nấm (Propiconazole, Tebuconazole). Bón thêm Kali để tăng sức đề kháng.",
+    "Bệnh vảy đen": "🍂 Thu gom và tiêu hủy lá rụng, cành bệnh để cắt nguồn nấm. Tỉa tán thông thoáng và phun thuốc trừ nấm chứa hoạt chất Captan hoặc Mancozeb.",
+    "Bệnh thối đen": "✂️ Cắt bỏ quả, lá và cành bị nhiễm nấm thối đen đem tiêu hủy. Phun phòng trừ nấm sớm bằng thuốc chứa Mancozeb, Captan hoặc Myclobutanil.",
+    "Bệnh gỉ sắt": "🍂 Thu gom lá rụng và tiêu hủy. Phun thuốc đặc trị nấm (Propiconazole, Tebuconazole). Bón thêm Kali để tăng sức đề kháng.",
+    "Bệnh phấn trắng": "🌬️ Đảm bảo vườn thông thoáng, tránh bón thừa đạm. Sử dụng thuốc trừ nấm gốc lưu huỳnh hoặc thuốc sinh học chiết xuất tỏi/neem.",
+    "Bệnh đốm xám": "🌾 Vệ sinh đồng ruộng, luân canh cây trồng và chọn giống kháng bệnh. Khi bệnh chớm xuất hiện, phun thuốc nấm chứa Azoxystrobin hoặc Propiconazole.",
+    "Bệnh cháy lá": "🔥 Loại bỏ lá bị cháy nặng, đảm bảo thoát nước tốt và không tưới đẫm lên tán lá vào buổi tối. Phun thuốc trừ nấm phổ rộng (Mancozeb, Azoxystrobin).",
+    "Bệnh sởi đen": "🍇 Cắt tỉa cành nhiễm bệnh sâu vào phần gỗ khỏe và bôi keo liền sẹo gốc Đồng. Tăng cường phân hữu cơ và tránh gây vết thương cơ giới trên thân.",
+    "Bệnh đốm lá Septoria": "🍅 Ngắt bỏ các lá già sát gốc bị đốm bệnh, tránh làm bắn nước từ đất lên tán lá. Phun thuốc nấm chứa Chlorothalonil hoặc Mancozeb.",
+    "Bệnh đốm lá": "🍃 Tỉa bỏ lá bị đốm nặng, vệ sinh tàn dư thực vật sau thu hoạch và giữ giàn/tán thông thoáng. Phun phòng trị bằng thuốc nấm gốc Đồng hoặc Mancozeb.",
+    "Bệnh vàng lá gân xanh": "⚠️ Bệnh Greening cực kỳ nguy hiểm. Buộc phải chặt bỏ cành/cây bệnh và tiêu hủy. Diệt rầy chổng cánh để phòng ngừa lây lan.",
     "Bệnh đốm vi khuẩn": "✂️ Vi khuẩn lây qua nước. Ngừng tưới phun sương lên mặt lá. Sử dụng các loại thuốc diệt khuẩn gốc Đồng (Copper-based).",
-    "Bệnh nấm lá": "🍄 Tăng cường thoát nước, tỉa thưa cành lá. Phun thuốc nấm phổ rộng (Chlorothalonil) kết hợp bón phân hữu cơ.",
+    "Bệnh sương mai": "💧 Cắt bỏ và tiêu hủy lá bệnh. Tránh tưới nước vào chiều tối. Phun thuốc trừ nấm chứa hoạt chất Mancozeb hoặc Metalaxyl.",
+    "Bệnh đốm vòng": "🍅 Ngắt bỏ lá bị đốm vòng ở tầng dưới, phủ rơm rạ hạn chế bào tử nấm từ đất. Phun luân phiên thuốc trừ nấm chứa Chlorothalonil hoặc Difenoconazole.",
+    "Bệnh nấm lá": "🍄 Tăng cường thoát nước, tỉa thưa cành lá để giảm ẩm độ. Phun thuốc nấm phổ rộng (Chlorothalonil) kết hợp bón phân hữu cơ.",
     "Nhện đỏ": "🕷️ Rửa lá bằng vòi xịt áp lực cao để đẩy nhện đi. Dùng dầu khoáng sinh học, hoặc thuốc trị nhện chuyên dụng (Abamectin).",
-    "Bệnh xoăn vàng lá": "🦠 Bệnh do virus lây qua côn trùng (bọ phấn trắng). Lập tức nhổ bỏ và tiêu hủy cây bệnh để tránh lây lan. Xịt thuốc diệt côn trùng.",
-    "Bệnh khảm": "🦠 Bệnh virus không có thuốc chữa. Rửa sạch nông cụ, nhổ bỏ cây bệnh. Phun thuốc kiểm soát rệp/bọ trĩ truyền bệnh.",
-    "Bệnh vàng lá gân xanh": "⚠️ Bệnh Greening cực kỳ nguy hiểm. Buộc phải chặt bỏ cành/cây bệnh và tiêu hủy. Diệt rầy chổng cánh để phòng ngừa."
+    "Bệnh đốm đích": "🎯 Tỉa bỏ lá bệnh, tăng độ thông thoáng cho vườn và tránh tưới ướt lá kéo dài. Phun thuốc trừ nấm chứa Azoxystrobin hoặc Chlorothalonil.",
+    "Bệnh xoăn vàng lá": "🦠 Bệnh do virus lây qua côn trùng (bọ phấn trắng). Lập tức nhổ bỏ và tiêu hủy cây bệnh để tránh lây lan. Xịt thuốc diệt côn trùng môi giới.",
+    "Bệnh khảm": "🦠 Bệnh virus không có thuốc chữa. Rửa sạch nông cụ, nhổ bỏ cây bệnh. Phun thuốc kiểm soát rệp/bọ trĩ truyền bệnh."
 }
 
 def get_treatment(disease_name):
-    if "Khỏe mạnh" in disease_name: return treatment_dict["Khỏe mạnh"]
+    if "Khỏe mạnh" in disease_name:
+        return treatment_dict["Khỏe mạnh"]
     for keyword, treatment in treatment_dict.items():
-        if keyword.lower() in disease_name.lower(): return treatment
+        if keyword.lower() in disease_name.lower():
+            return treatment
     return "Nông dân cần cách ly phần bị viêm nhiễm, đảm bảo thoát nước tốt và mang mẫu lá đến trạm khuyến nông gần nhất để được hỗ trợ chuyên sâu."
 
 # ==========================================
@@ -56,27 +68,30 @@ def predict_and_report(img):
         return {"Vui lòng cung cấp hình ảnh.": 1.0}, "Không có dữ liệu.", None
 
     try:
-        # Tiền xử lý
+        # Tiền xử lý (tầng preprocess_input của MobileNetV2 đã tích hợp sẵn trong model)
         img_resized = img.convert("RGB").resize((224, 224))
         img_array = tf.expand_dims(tf.keras.utils.img_to_array(img_resized), 0)
-        
+
         # Dự đoán
         predictions = model.predict(img_array, verbose=0)[0]
-        predicted_idx = np.argmax(predictions)
+        predicted_idx = int(np.argmax(predictions))
         top_disease = class_names[predicted_idx]
 
-        # Bộ lọc ảnh rác OOD
+        # Bộ lọc ảnh rác OOD 2 tầng
         if top_disease == 'ZZ_Khong_Phai_La_Cay':
             return {"⚠️ Lỗi: Không phải lá cây nông nghiệp": 1.0}, "Hình ảnh không hợp lệ, hệ thống từ chối đưa ra phác đồ.", None
         if predictions[predicted_idx] < 0.45:
             return {"⚠️ Cảnh báo: Ảnh quá nhiễu/mờ": 1.0}, "Hệ thống không đủ tự tin nhận diện. Vui lòng lấy nét và chụp lại ảnh.", None
 
-        # Trích xuất kết quả
+        # Trích xuất kết quả Top 3 từ 38 lớp lá cây
         confidences = {class_names[i]: float(predictions[i]) for i in range(38)}
         recommendation = get_treatment(top_disease)
 
-        # Xuất file báo cáo
-        report_filename = f"BaoCao_ChanDoan_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        # Xuất file báo cáo vào thư mục tạm để tránh tích tụ file rác trên server
+        report_filename = os.path.join(
+            tempfile.gettempdir(),
+            f"BaoCao_ChanDoan_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        )
         with open(report_filename, "w", encoding="utf-8") as f:
             f.write("==================================================\n")
             f.write("    BÁO CÁO CHẨN ĐOÁN BỆNH CÂY TRỒNG BẰNG AI      \n")
@@ -108,7 +123,6 @@ custom_css = """
     footer { display: none !important; }
 """
 
-# FIX 1: Loại bỏ theme và css ở đây để tương thích Gradio 6.0
 with gr.Blocks() as demo:
     gr.Markdown("# 🌱 AI CHẨN ĐOÁN BỆNH CÂY TRỒNG (MOBILE APP)")
     gr.Markdown("**Hướng dẫn:** Dùng điện thoại chụp mặt lá bị tổn thương. Hệ thống sẽ phân tích, lập phác đồ điều trị và xuất báo cáo kỹ thuật.")
@@ -117,10 +131,9 @@ with gr.Blocks() as demo:
         with gr.Column(scale=1):
             with gr.Tabs():
                 with gr.Tab("📷 Chụp bằng Điện thoại"):
-                    # FIX 2: Loại bỏ hoàn toàn tham số mirror_webcam
                     cam_input = gr.Image(type="pil", sources=["webcam"], label="Camera sau")
                     cam_btn = gr.Button("🔍 Quét Camera & Lập Báo Cáo", variant="primary")
-                    
+
                 with gr.Tab("🖼️ Tải ảnh từ Thư viện"):
                     up_input = gr.Image(type="pil", sources=["upload"], label="Chọn ảnh")
                     up_btn = gr.Button("🔍 Phân Tích & Lập Báo Cáo", variant="primary")
@@ -138,10 +151,9 @@ with gr.Blocks() as demo:
 # 5. KHỞI CHẠY MÁY CHỦ
 # ==========================================
 if __name__ == "__main__":
-    # FIX 3: Dời theme và css xuống hàm launch()
     demo.launch(
-        server_name="0.0.0.0", 
-        server_port=10000,
+        server_name="0.0.0.0",
+        server_port=int(os.environ.get("PORT", 10000)),
         css=custom_css,
         theme=gr.themes.Soft(primary_hue="green", neutral_hue="slate")
     )
