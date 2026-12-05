@@ -60,18 +60,22 @@ def get_treatment(disease_name):
             return treatment
     return "Nông dân cần cách ly phần bị viêm nhiễm, đảm bảo thoát nước tốt và mang mẫu lá đến trạm khuyến nông gần nhất để được hỗ trợ chuyên sâu."
 
-# 3. HÀM TẠO THẺ HIỂN THỊ HTML CHUYÊN NGHIỆP
+# 3. HÀM TẠO THẺ HIỂN THỊ HTML (ĐẶT MÀU CHỮ CỐ ĐỊNH CHỐNG LỖI DARK MODE)
 def build_alert_html(title, message, level="warning"):
     palette = {
-        "warning": ("#fffbeb", "#f59e0b", "#92400e"),
-        "error": ("#fef2f2", "#ef4444", "#991b1b"),
+        "warning": ("#fffbeb", "#f59e0b", "#92400e", "#78350f"),
+        "error": ("#fef2f2", "#ef4444", "#991b1b", "#7f1d1d"),
     }
-    bg, border, text = palette.get(level, palette["warning"])
+    bg, border, title_color, body_color = palette.get(level, palette["warning"])
     return f"""
-    <div style="background:{bg}; border-left:5px solid {border}; border-radius:10px;
-                padding:16px 18px; color:{text}; box-shadow:0 2px 6px rgba(0,0,0,0.05);">
-        <div style="font-weight:700; font-size:16px; margin-bottom:6px;">{html.escape(title)}</div>
-        <div style="font-size:14px; line-height:1.5;">{html.escape(message)}</div>
+    <div style="background:{bg} !important; border:1px solid {border}; border-left:5px solid {border};
+                border-radius:10px; padding:16px 18px; box-shadow:0 2px 6px rgba(0,0,0,0.05);">
+        <div style="font-weight:700; font-size:16px; margin-bottom:6px; color:{title_color} !important;">
+            {html.escape(title)}
+        </div>
+        <div style="font-size:14px; line-height:1.55; color:{body_color} !important;">
+            {html.escape(message)}
+        </div>
     </div>
     """
 
@@ -82,30 +86,30 @@ def build_summary_html(disease_name, confidence_pct, timestamp_str):
     badge_text = "LÁ KHỎE MẠNH" if is_healthy else "PHÁT HIỆN BỆNH LÝ"
     accent = "#16a34a" if is_healthy else "#dc2626"
     return f"""
-    <div style="background:#ffffff; border:1px solid #e2e8f0; border-top:4px solid {accent};
+    <div style="background:#ffffff !important; border:1px solid #e2e8f0; border-top:4px solid {accent};
                 border-radius:12px; padding:16px 18px; box-shadow:0 2px 8px rgba(0,0,0,0.04);">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-            <span style="background:{badge_bg}; color:{badge_color}; font-weight:700; font-size:12px;
+            <span style="background:{badge_bg} !important; color:{badge_color} !important; font-weight:700; font-size:12px;
                          padding:4px 10px; border-radius:999px; letter-spacing:0.4px;">{badge_text}</span>
-            <span style="color:#64748b; font-size:12.5px;">🕒 {html.escape(timestamp_str)} (GMT+7)</span>
+            <span style="color:#475569 !important; font-size:12.5px;">🕒 {html.escape(timestamp_str)} (GMT+7)</span>
         </div>
-        <div style="font-size:20px; font-weight:700; color:#0f172a; margin-bottom:6px;">
+        <div style="font-size:20px; font-weight:700; color:#0f172a !important; margin-bottom:6px;">
             {html.escape(disease_name)}
         </div>
-        <div style="font-size:14px; color:#334155;">
-            Độ tin cậy chẩn đoán: <strong style="color:{accent}; font-size:16px;">{confidence_pct:.2f}%</strong>
+        <div style="font-size:14px; color:#334155 !important;">
+            Độ tin cậy chẩn đoán: <strong style="color:{accent} !important; font-size:16px;">{confidence_pct:.2f}%</strong>
         </div>
     </div>
     """
 
 def build_treatment_html(recommendation):
     return f"""
-    <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-left:5px solid #15803d;
+    <div style="background:#f0fdf4 !important; border:1px solid #bbf7d0; border-left:5px solid #15803d;
                 border-radius:10px; padding:16px 18px; margin-top:4px;">
-        <div style="font-weight:700; font-size:15px; color:#14532d; margin-bottom:6px;">
+        <div style="font-weight:700; font-size:15px; color:#14532d !important; margin-bottom:6px;">
             📋 Khuyến nghị &amp; Phác đồ Điều trị
         </div>
-        <div style="font-size:14.5px; color:#1e293b; line-height:1.6;">
+        <div style="font-size:14.5px; color:#1e293b !important; line-height:1.6;">
             {html.escape(recommendation)}
         </div>
     </div>
@@ -113,9 +117,6 @@ def build_treatment_html(recommendation):
 
 # 4. LUỒNG XỬ LÝ: CHẨN ĐOÁN VÀ XUẤT BÁO CÁO
 def predict_and_report(img):
-    # Thứ tự outputs:
-    # 0: empty_state | 1: alert_box | 2: result_group | 3: summary_html
-    # 4: label_output | 5: treatment_html | 6: file_output
     if img is None:
         return (
             gr.update(visible=False),
@@ -145,7 +146,7 @@ def predict_and_report(img):
         top_disease = class_names[predicted_idx]
         confidence = float(predictions[predicted_idx])
 
-        # Bộ lọc ảnh rác OOD 2 tầng (ẩn hoàn toàn khung khuyến nghị và nút tải báo cáo)
+        # Bộ lọc ảnh rác OOD 2 tầng
         if top_disease == 'ZZ_Khong_Phai_La_Cay':
             return (
                 gr.update(visible=False),
@@ -182,13 +183,12 @@ def predict_and_report(img):
                 None
             )
 
-        # Kết quả hợp lệ -> Trích xuất Top 3 từ 38 lớp lá cây & phác đồ
+        # Kết quả hợp lệ
         confidences = {class_names[i]: float(predictions[i]) for i in range(38)}
         recommendation = get_treatment(top_disease)
         now_vn = datetime.now(VN_TZ)
         timestamp_str = now_vn.strftime('%d/%m/%Y %H:%M:%S')
 
-        # Xuất file báo cáo vào thư mục tạm
         report_filename = os.path.join(
             tempfile.gettempdir(),
             f"BaoCao_ChanDoan_{now_vn.strftime('%Y%m%d_%H%M%S')}.txt"
@@ -246,17 +246,33 @@ def reset_interface():
         None
     )
 
-# 5. GIAO DIỆN NGƯỜI DÙNG
+# 5. GIAO DIỆN NGƯỜI DÙNG (ÉP CHẾ ĐỘ SÁNG ĐỒNG NHẤT TRÊN CẢ MÁY BẬT DARK MODE)
 custom_css = """
+    :root, .dark {
+        --body-background-fill: #f8fafc !important;
+        --background-fill-primary: #ffffff !important;
+        --background-fill-secondary: #f1f5f9 !important;
+        --body-text-color: #0f172a !important;
+        --body-text-color-subdued: #475569 !important;
+        --block-label-text-color: #1e293b !important;
+        --block-title-text-color: #0f172a !important;
+        --block-background-fill: #ffffff !important;
+        --block-border-color: #e2e8f0 !important;
+        --border-color-primary: #cbd5e1 !important;
+        --panel-background-fill: #ffffff !important;
+    }
+    body, .gradio-container {
+        background: #f8fafc !important;
+        color: #0f172a !important;
+    }
     .gradio-container {
         max-width: 1120px !important;
         margin: 0 auto !important;
         font-family: 'Segoe UI', Roboto, Arial, sans-serif !important;
-        background: #f8fafc !important;
     }
     .hero-banner {
-        background: linear-gradient(135deg, #14532d 0%, #166534 55%, #15803d 100%);
-        color: #ffffff;
+        background: linear-gradient(135deg, #14532d 0%, #166534 55%, #15803d 100%) !important;
+        color: #ffffff !important;
         padding: 24px 28px;
         border-radius: 16px;
         margin-bottom: 18px;
@@ -282,9 +298,9 @@ custom_css = """
         gap: 8px;
     }
     .hero-badge {
-        background: rgba(255, 255, 255, 0.16);
-        border: 1px solid rgba(255, 255, 255, 0.25);
-        color: #ffffff;
+        background: rgba(255, 255, 255, 0.18) !important;
+        border: 1px solid rgba(255, 255, 255, 0.3) !important;
+        color: #ffffff !important;
         font-size: 12px;
         font-weight: 600;
         padding: 4px 10px;
@@ -297,20 +313,35 @@ custom_css = """
         padding: 16px !important;
         box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04) !important;
     }
+    .panel-card h3, .panel-card .prose h3 {
+        color: #0f172a !important;
+        font-weight: 700 !important;
+    }
+    .panel-card button[role="tab"] {
+        color: #475569 !important;
+        font-weight: 600 !important;
+    }
+    .panel-card button[role="tab"][aria-selected="true"] {
+        color: #15803d !important;
+        font-weight: 700 !important;
+    }
     .empty-state-box {
-        background: #f8fafc;
-        border: 2px dashed #cbd5e1;
+        background: #f8fafc !important;
+        border: 2px dashed #cbd5e1 !important;
         border-radius: 12px;
         padding: 48px 24px;
         text-align: center;
-        color: #64748b;
+        color: #475569 !important;
     }
     .app-footer {
         text-align: center;
-        color: #64748b;
+        color: #475569 !important;
         font-size: 12.5px;
         margin-top: 18px;
         padding: 10px 0;
+    }
+    .app-footer strong {
+        color: #0f172a !important;
     }
     footer { display: none !important; }
 """
@@ -318,12 +349,12 @@ custom_css = """
 EMPTY_STATE_HTML = """
 <div class="empty-state-box">
     <div style="font-size: 40px; margin-bottom: 10px;">🌿</div>
-    <div style="font-size: 16px; font-weight: 700; color: #334155; margin-bottom: 6px;">
+    <div style="font-size: 16px; font-weight: 700; color: #1e293b !important; margin-bottom: 6px;">
         Sẵn sàng chẩn đoán bệnh cây trồng
     </div>
-    <div style="font-size: 13.5px; line-height: 1.5; max-width: 380px; margin: 0 auto;">
+    <div style="font-size: 13.5px; line-height: 1.5; max-width: 380px; margin: 0 auto; color: #475569 !important;">
         Chụp ảnh mặt lá bằng camera điện thoại hoặc tải ảnh từ thư viện ở cột bên trái, sau đó nhấn
-        <strong>Phân tích &amp; Chẩn đoán</strong> để xem kết quả, phác đồ điều trị và tải báo cáo.
+        <strong style="color: #0f172a !important;">Phân tích &amp; Chẩn đoán</strong> để xem kết quả, phác đồ điều trị và tải báo cáo.
     </div>
 </div>
 """
@@ -343,7 +374,6 @@ with gr.Blocks() as demo:
     """)
 
     with gr.Row(equal_height=False):
-        # Cột trái: Nhập ảnh
         with gr.Column(scale=5, elem_classes=["panel-card"]):
             gr.Markdown("### 1. Cung cấp hình ảnh lá cây")
             with gr.Tabs():
@@ -359,17 +389,11 @@ with gr.Blocks() as demo:
                         up_btn = gr.Button("🔍 Phân tích & Chẩn đoán", variant="primary", scale=3)
                         up_reset_btn = gr.Button("🔄 Làm mới", variant="secondary", scale=1)
 
-        # Cột phải: Kết quả (chỉ hiển thị khuyến nghị & tải báo cáo khi có kết quả hợp lệ)
         with gr.Column(scale=6, elem_classes=["panel-card"]):
             gr.Markdown("### 2. Kết quả chẩn đoán & Khuyến nghị")
-
-            # Trạng thái chờ ban đầu
             empty_state = gr.HTML(value=EMPTY_STATE_HTML, visible=True)
-
-            # Khung cảnh báo khi ảnh lỗi / không phải lá cây / quá mờ
             alert_box = gr.HTML(value="", visible=False)
 
-            # Nhóm kết quả đầy đủ: chỉ hiện khi có kết quả chẩn đoán hợp lệ
             with gr.Column(visible=False) as result_group:
                 summary_html = gr.HTML(value="")
                 label_output = gr.Label(num_top_classes=3, label="📊 Top 3 xác suất dự đoán")
@@ -393,11 +417,8 @@ with gr.Blocks() as demo:
     ]
     reset_outputs = [cam_input, up_input] + result_outputs
 
-    # Gắn sự kiện phân tích
     cam_btn.click(fn=predict_and_report, inputs=cam_input, outputs=result_outputs)
     up_btn.click(fn=predict_and_report, inputs=up_input, outputs=result_outputs)
-
-    # Gắn sự kiện làm mới
     cam_reset_btn.click(fn=reset_interface, inputs=None, outputs=reset_outputs)
     up_reset_btn.click(fn=reset_interface, inputs=None, outputs=reset_outputs)
 
