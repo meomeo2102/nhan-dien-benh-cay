@@ -2,9 +2,13 @@ import gradio as gr
 import tensorflow as tf
 import numpy as np
 from PIL import Image
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
+import html
 import os
 import tempfile
+
+# Múi giờ Việt Nam (UTC+7) để hiển thị đúng giờ trên máy chủ đám mây (Render chạy UTC)
+VN_TZ = timezone(timedelta(hours=7))
 
 # ==========================================
 # 1. TẢI MÔ HÌNH AI (39 Classes)
@@ -29,7 +33,7 @@ class_names = [
     'ZZ_Khong_Phai_La_Cay'
 ]
 
-# Từ điển ánh xạ (Mapping) đầy đủ 100% các nhóm bệnh sang phác đồ điều trị
+# Từ điển ánh xạ đầy đủ 100% các nhóm bệnh sang phác đồ điều trị
 treatment_dict = {
     "Khỏe mạnh": "🌱 Cây đang phát triển tốt! Tiếp tục duy trì chế độ dinh dưỡng, tưới tiêu hợp lý và thường xuyên theo dõi để phòng bệnh.",
     "Bệnh vảy đen": "🍂 Thu gom và tiêu hủy lá rụng, cành bệnh để cắt nguồn nấm. Tỉa tán thông thoáng và phun thuốc trừ nấm chứa hoạt chất Captan hoặc Mancozeb.",
@@ -61,11 +65,82 @@ def get_treatment(disease_name):
     return "Nông dân cần cách ly phần bị viêm nhiễm, đảm bảo thoát nước tốt và mang mẫu lá đến trạm khuyến nông gần nhất để được hỗ trợ chuyên sâu."
 
 # ==========================================
-# 3. LUỒNG XỬ LÝ: CHẨN ĐOÁN VÀ XUẤT BÁO CÁO
+# 3. HÀM TẠO THẺ HIỂN THỊ HTML CHUYÊN NGHIỆP
+# ==========================================
+def build_alert_html(title, message, level="warning"):
+    palette = {
+        "warning": ("#fffbeb", "#f59e0b", "#92400e"),
+        "error": ("#fef2f2", "#ef4444", "#991b1b"),
+    }
+    bg, border, text = palette.get(level, palette["warning"])
+    return f"""
+    <div style="background:{bg}; border-left:5px solid {border}; border-radius:10px;
+                padding:16px 18px; color:{text}; box-shadow:0 2px 6px rgba(0,0,0,0.05);">
+        <div style="font-weight:700; font-size:16px; margin-bottom:6px;">{html.escape(title)}</div>
+        <div style="font-size:14px; line-height:1.5;">{html.escape(message)}</div>
+    </div>
+    """
+
+def build_summary_html(disease_name, confidence_pct, timestamp_str):
+    is_healthy = "Khỏe mạnh" in disease_name
+    badge_bg = "#dcfce7" if is_healthy else "#fee2e2"
+    badge_color = "#166534" if is_healthy else "#991b1b"
+    badge_text = "LÁ KHỎE MẠNH" if is_healthy else "PHÁT HIỆN BỆNH LÝ"
+    accent = "#16a34a" if is_healthy else "#dc2626"
+    return f"""
+    <div style="background:#ffffff; border:1px solid #e2e8f0; border-top:4px solid {accent};
+                border-radius:12px; padding:16px 18px; box-shadow:0 2px 8px rgba(0,0,0,0.04);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <span style="background:{badge_bg}; color:{badge_color}; font-weight:700; font-size:12px;
+                         padding:4px 10px; border-radius:999px; letter-spacing:0.4px;">{badge_text}</span>
+            <span style="color:#64748b; font-size:12.5px;">🕒 {html.escape(timestamp_str)} (GMT+7)</span>
+        </div>
+        <div style="font-size:20px; font-weight:700; color:#0f172a; margin-bottom:6px;">
+            {html.escape(disease_name)}
+        </div>
+        <div style="font-size:14px; color:#334155;">
+            Độ tin cậy chẩn đoán: <strong style="color:{accent}; font-size:16px;">{confidence_pct:.2f}%</strong>
+        </div>
+    </div>
+    """
+
+def build_treatment_html(recommendation):
+    return f"""
+    <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-left:5px solid #15803d;
+                border-radius:10px; padding:16px 18px; margin-top:4px;">
+        <div style="font-weight:700; font-size:15px; color:#14532d; margin-bottom:6px;">
+            📋 Khuyến nghị &amp; Phác đồ Điều trị
+        </div>
+        <div style="font-size:14.5px; color:#1e293b; line-height:1.6;">
+            {html.escape(recommendation)}
+        </div>
+    </div>
+    """
+
+# ==========================================
+# 4. LUỒNG XỬ LÝ: CHẨN ĐOÁN VÀ XUẤT BÁO CÁO
 # ==========================================
 def predict_and_report(img):
+    # Thứ tự outputs:
+    # 0: empty_state | 1: alert_box | 2: result_group | 3: summary_html
+    # 4: label_output | 5: treatment_html | 6: file_output
     if img is None:
-        return {"Vui lòng cung cấp hình ảnh.": 1.0}, "Không có dữ liệu.", None
+        return (
+            gr.update(visible=False),
+            gr.update(
+                value=build_alert_html(
+                    "⚠️ Chưa có hình ảnh đầu vào",
+                    "Vui lòng chụp ảnh lá cây bằng camera hoặc tải ảnh từ thư viện trước khi nhấn Phân tích.",
+                    level="warning"
+                ),
+                visible=True
+            ),
+            gr.update(visible=False),
+            "",
+            None,
+            "",
+            None
+        )
 
     try:
         # Tiền xử lý (tầng preprocess_input của MobileNetV2 đã tích hợp sẵn trong model)
@@ -76,31 +151,65 @@ def predict_and_report(img):
         predictions = model.predict(img_array, verbose=0)[0]
         predicted_idx = int(np.argmax(predictions))
         top_disease = class_names[predicted_idx]
+        confidence = float(predictions[predicted_idx])
 
-        # Bộ lọc ảnh rác OOD 2 tầng
+        # Bộ lọc ảnh rác OOD 2 tầng (ẩn hoàn toàn khung khuyến nghị và nút tải báo cáo)
         if top_disease == 'ZZ_Khong_Phai_La_Cay':
-            return {"⚠️ Lỗi: Không phải lá cây nông nghiệp": 1.0}, "Hình ảnh không hợp lệ, hệ thống từ chối đưa ra phác đồ.", None
-        if predictions[predicted_idx] < 0.45:
-            return {"⚠️ Cảnh báo: Ảnh quá nhiễu/mờ": 1.0}, "Hệ thống không đủ tự tin nhận diện. Vui lòng lấy nét và chụp lại ảnh.", None
+            return (
+                gr.update(visible=False),
+                gr.update(
+                    value=build_alert_html(
+                        "🚫 Không phải lá cây nông nghiệp",
+                        "Hệ thống phát hiện ảnh đầu vào nằm ngoài phân phối dữ liệu lá cây (OOD). Vui lòng chụp rõ mặt lá cần chẩn đoán.",
+                        level="error"
+                    ),
+                    visible=True
+                ),
+                gr.update(visible=False),
+                "",
+                None,
+                "",
+                None
+            )
 
-        # Trích xuất kết quả Top 3 từ 38 lớp lá cây
+        if confidence < 0.45:
+            return (
+                gr.update(visible=False),
+                gr.update(
+                    value=build_alert_html(
+                        "⚠️ Ảnh quá mờ hoặc thiếu sáng",
+                        f"Độ tin cậy hiện tại chỉ đạt {confidence*100:.1f}% (dưới ngưỡng 45%). Vui lòng lấy nét rõ vết bệnh và chụp lại trong điều kiện đủ sáng.",
+                        level="warning"
+                    ),
+                    visible=True
+                ),
+                gr.update(visible=False),
+                "",
+                None,
+                "",
+                None
+            )
+
+        # Kết quả hợp lệ -> Trích xuất Top 3 từ 38 lớp lá cây & phác đồ
         confidences = {class_names[i]: float(predictions[i]) for i in range(38)}
         recommendation = get_treatment(top_disease)
+        now_vn = datetime.now(VN_TZ)
+        timestamp_str = now_vn.strftime('%d/%m/%Y %H:%M:%S')
 
-        # Xuất file báo cáo vào thư mục tạm để tránh tích tụ file rác trên server
+        # Xuất file báo cáo vào thư mục tạm
         report_filename = os.path.join(
             tempfile.gettempdir(),
-            f"BaoCao_ChanDoan_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+            f"BaoCao_ChanDoan_{now_vn.strftime('%Y%m%d_%H%M%S')}.txt"
         )
         with open(report_filename, "w", encoding="utf-8") as f:
             f.write("==================================================\n")
             f.write("    BÁO CÁO CHẨN ĐOÁN BỆNH CÂY TRỒNG BẰNG AI      \n")
             f.write("==================================================\n\n")
-            f.write(f"Thời gian chẩn đoán: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}\n\n")
+            f.write(f"Thời gian chẩn đoán: {timestamp_str} (GMT+7)\n\n")
             f.write("1. KẾT QUẢ PHÂN TÍCH:\n")
             f.write("-" * 30 + "\n")
             f.write(f" - Chẩn đoán chính: {top_disease}\n")
-            f.write(f" - Độ tin cậy (AI Confidence): {predictions[predicted_idx]*100:.2f}%\n\n")
+            f.write(f" - Độ tin cậy (AI Confidence): {confidence*100:.2f}%\n\n")
             f.write("2. KHUYẾN NGHỊ VÀ PHÁC ĐỒ ĐIỀU TRỊ:\n")
             f.write("-" * 30 + "\n")
             f.write(f"{recommendation}\n\n")
@@ -108,47 +217,202 @@ def predict_and_report(img):
             f.write("Lưu ý: Báo cáo được tạo tự động từ hệ thống MobileNetV2.\n")
             f.write("Người thực hiện: Nguyễn Huỳnh Giao - Khoa CNTT, ĐH Nông Lâm.\n")
 
-        return confidences, recommendation, report_filename
+        return (
+            gr.update(visible=False),
+            gr.update(value="", visible=False),
+            gr.update(visible=True),
+            build_summary_html(top_disease, confidence * 100, timestamp_str),
+            confidences,
+            build_treatment_html(recommendation),
+            report_filename
+        )
 
     except Exception as e:
-        return {f"⚠️ Lỗi xử lý: {str(e)}": 1.0}, "Lỗi hệ thống.", None
+        return (
+            gr.update(visible=False),
+            gr.update(
+                value=build_alert_html("⚠️ Lỗi hệ thống", f"Đã xảy ra lỗi khi xử lý ảnh: {str(e)}", level="error"),
+                visible=True
+            ),
+            gr.update(visible=False),
+            "",
+            None,
+            "",
+            None
+        )
+
+def reset_interface():
+    return (
+        None,
+        None,
+        gr.update(visible=True),
+        gr.update(value="", visible=False),
+        gr.update(visible=False),
+        "",
+        None,
+        "",
+        None
+    )
 
 # ==========================================
-# 4. GIAO DIỆN NGƯỜI DÙNG (UI GRADIO)
+# 5. GIAO DIỆN NGƯỜI DÙNG (UI GRADIO CHUYÊN NGHIỆP)
 # ==========================================
 custom_css = """
-    .gradio-container { font-family: 'Arial', sans-serif; }
-    h1 { color: #2e7d32; text-align: center; }
-    p { text-align: center; font-size: 16px; }
+    .gradio-container {
+        max-width: 1120px !important;
+        margin: 0 auto !important;
+        font-family: 'Segoe UI', Roboto, Arial, sans-serif !important;
+        background: #f8fafc !important;
+    }
+    .hero-banner {
+        background: linear-gradient(135deg, #14532d 0%, #166534 55%, #15803d 100%);
+        color: #ffffff;
+        padding: 24px 28px;
+        border-radius: 16px;
+        margin-bottom: 18px;
+        box-shadow: 0 8px 20px rgba(20, 83, 45, 0.16);
+    }
+    .hero-banner h1 {
+        color: #ffffff !important;
+        font-size: 24px !important;
+        font-weight: 800 !important;
+        margin: 0 0 8px 0 !important;
+        text-align: left !important;
+    }
+    .hero-banner p {
+        color: #dcfce7 !important;
+        font-size: 14.5px !important;
+        margin: 0 0 12px 0 !important;
+        text-align: left !important;
+        line-height: 1.5;
+    }
+    .hero-badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .hero-badge {
+        background: rgba(255, 255, 255, 0.16);
+        border: 1px solid rgba(255, 255, 255, 0.25);
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: 999px;
+    }
+    .panel-card {
+        background: #ffffff !important;
+        border: 1px solid #e2e8f0 !important;
+        border-radius: 14px !important;
+        padding: 16px !important;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04) !important;
+    }
+    .empty-state-box {
+        background: #f8fafc;
+        border: 2px dashed #cbd5e1;
+        border-radius: 12px;
+        padding: 48px 24px;
+        text-align: center;
+        color: #64748b;
+    }
+    .app-footer {
+        text-align: center;
+        color: #64748b;
+        font-size: 12.5px;
+        margin-top: 18px;
+        padding: 10px 0;
+    }
     footer { display: none !important; }
 """
 
-with gr.Blocks() as demo:
-    gr.Markdown("# 🌱 AI CHẨN ĐOÁN BỆNH CÂY TRỒNG (MOBILE APP)")
-    gr.Markdown("**Hướng dẫn:** Dùng điện thoại chụp mặt lá bị tổn thương. Hệ thống sẽ phân tích, lập phác đồ điều trị và xuất báo cáo kỹ thuật.")
+EMPTY_STATE_HTML = """
+<div class="empty-state-box">
+    <div style="font-size: 40px; margin-bottom: 10px;">🌿</div>
+    <div style="font-size: 16px; font-weight: 700; color: #334155; margin-bottom: 6px;">
+        Sẵn sàng chẩn đoán bệnh cây trồng
+    </div>
+    <div style="font-size: 13.5px; line-height: 1.5; max-width: 380px; margin: 0 auto;">
+        Chụp ảnh mặt lá bằng camera điện thoại hoặc tải ảnh từ thư viện ở cột bên trái, sau đó nhấn
+        <strong>Phân tích &amp; Chẩn đoán</strong> để xem kết quả, phác đồ điều trị và tải báo cáo.
+    </div>
+</div>
+"""
 
-    with gr.Row():
-        with gr.Column(scale=1):
+with gr.Blocks() as demo:
+    gr.HTML("""
+    <div class="hero-banner">
+        <h1>🌱 HỆ THỐNG AI CHẨN ĐOÁN BỆNH CÂY TRỒNG</h1>
+        <p>Ứng dụng Học sâu MobileNetV2 hỗ trợ nhận diện nhanh 38 loại bệnh trên lá cây trồng, tự động lọc ảnh nhiễu ngoài phân phối, gợi ý phác đồ điều trị và xuất báo cáo kỹ thuật.</p>
+        <div class="hero-badges">
+            <span class="hero-badge">🧠 MobileNetV2 · 39 phân lớp</span>
+            <span class="hero-badge">🎯 Độ chính xác 95.22%</span>
+            <span class="hero-badge">🛡️ Bộ lọc OOD 2 tầng</span>
+            <span class="hero-badge">📱 Tối ưu Web Di động</span>
+        </div>
+    </div>
+    """)
+
+    with gr.Row(equal_height=False):
+        # Cột trái: Nhập ảnh
+        with gr.Column(scale=5, elem_classes=["panel-card"]):
+            gr.Markdown("### 1. Cung cấp hình ảnh lá cây")
             with gr.Tabs():
                 with gr.Tab("📷 Chụp bằng Điện thoại"):
-                    cam_input = gr.Image(type="pil", sources=["webcam"], label="Camera sau")
-                    cam_btn = gr.Button("🔍 Quét Camera & Lập Báo Cáo", variant="primary")
+                    cam_input = gr.Image(type="pil", sources=["webcam"], label="Camera thiết bị")
+                    with gr.Row():
+                        cam_btn = gr.Button("🔍 Phân tích & Chẩn đoán", variant="primary", scale=3)
+                        cam_reset_btn = gr.Button("🔄 Làm mới", variant="secondary", scale=1)
 
                 with gr.Tab("🖼️ Tải ảnh từ Thư viện"):
-                    up_input = gr.Image(type="pil", sources=["upload"], label="Chọn ảnh")
-                    up_btn = gr.Button("🔍 Phân Tích & Lập Báo Cáo", variant="primary")
+                    up_input = gr.Image(type="pil", sources=["upload"], label="Chọn ảnh lá cây (.JPG, .PNG)")
+                    with gr.Row():
+                        up_btn = gr.Button("🔍 Phân tích & Chẩn đoán", variant="primary", scale=3)
+                        up_reset_btn = gr.Button("🔄 Làm mới", variant="secondary", scale=1)
 
-        with gr.Column(scale=1):
-            label_output = gr.Label(num_top_classes=3, label="Biểu đồ Xác suất AI")
-            treatment_output = gr.Textbox(label="📋 Phác đồ Điều trị & Khuyến nghị", lines=3, interactive=False)
-            file_output = gr.File(label="📥 Tải Báo Cáo Kỹ Thuật (.TXT)")
+        # Cột phải: Kết quả (chỉ hiển thị khuyến nghị & tải báo cáo khi có kết quả hợp lệ)
+        with gr.Column(scale=6, elem_classes=["panel-card"]):
+            gr.Markdown("### 2. Kết quả chẩn đoán & Khuyến nghị")
 
-    # Gắn sự kiện
-    up_btn.click(fn=predict_and_report, inputs=up_input, outputs=[label_output, treatment_output, file_output])
-    cam_btn.click(fn=predict_and_report, inputs=cam_input, outputs=[label_output, treatment_output, file_output])
+            # Trạng thái chờ ban đầu
+            empty_state = gr.HTML(value=EMPTY_STATE_HTML, visible=True)
+
+            # Khung cảnh báo khi ảnh lỗi / không phải lá cây / quá mờ
+            alert_box = gr.HTML(value="", visible=False)
+
+            # Nhóm kết quả đầy đủ: chỉ hiện khi có kết quả chẩn đoán hợp lệ
+            with gr.Column(visible=False) as result_group:
+                summary_html = gr.HTML(value="")
+                label_output = gr.Label(num_top_classes=3, label="📊 Top 3 xác suất dự đoán")
+                treatment_html = gr.HTML(value="")
+                file_output = gr.File(label="📥 Tải Báo Cáo Kỹ Thuật (.TXT)", interactive=False)
+
+    gr.HTML("""
+    <div class="app-footer">
+        Tiểu luận Tốt nghiệp — Thực hiện bởi <strong>Nguyễn Huỳnh Giao</strong> · Khoa Công nghệ Thông tin, Trường Đại học Nông Lâm TP. HCM
+    </div>
+    """)
+
+    result_outputs = [
+        empty_state,
+        alert_box,
+        result_group,
+        summary_html,
+        label_output,
+        treatment_html,
+        file_output,
+    ]
+    reset_outputs = [cam_input, up_input] + result_outputs
+
+    # Gắn sự kiện phân tích
+    cam_btn.click(fn=predict_and_report, inputs=cam_input, outputs=result_outputs)
+    up_btn.click(fn=predict_and_report, inputs=up_input, outputs=result_outputs)
+
+    # Gắn sự kiện làm mới
+    cam_reset_btn.click(fn=reset_interface, inputs=None, outputs=reset_outputs)
+    up_reset_btn.click(fn=reset_interface, inputs=None, outputs=reset_outputs)
 
 # ==========================================
-# 5. KHỞI CHẠY MÁY CHỦ
+# 6. KHỞI CHẠY MÁY CHỦ
 # ==========================================
 if __name__ == "__main__":
     demo.launch(
