@@ -10,14 +10,10 @@ import tempfile
 # Múi giờ Việt Nam (UTC+7) để hiển thị đúng giờ trên máy chủ đám mây (Render chạy UTC)
 VN_TZ = timezone(timedelta(hours=7))
 
-# ==========================================
 # 1. TẢI MÔ HÌNH AI (39 Classes)
-# ==========================================
 model = tf.keras.models.load_model('best_plant_model.keras')
 
-# ==========================================
 # 2. KHAI BÁO DANH SÁCH 39 LỚP VÀ TỪ ĐIỂN PHÁC ĐỒ ĐIỀU TRỊ
-# ==========================================
 class_names = [
     'Táo - Bệnh vảy đen', 'Táo - Bệnh thối đen', 'Táo - Bệnh gỉ sắt', 'Táo - Khỏe mạnh',
     'Việt quất - Khỏe mạnh', 'Anh đào - Bệnh phấn trắng', 'Anh đào - Khỏe mạnh',
@@ -64,9 +60,7 @@ def get_treatment(disease_name):
             return treatment
     return "Nông dân cần cách ly phần bị viêm nhiễm, đảm bảo thoát nước tốt và mang mẫu lá đến trạm khuyến nông gần nhất để được hỗ trợ chuyên sâu."
 
-# ==========================================
 # 3. HÀM TẠO THẺ HIỂN THỊ HTML CHUYÊN NGHIỆP
-# ==========================================
 def build_alert_html(title, message, level="warning"):
     palette = {
         "warning": ("#fffbeb", "#f59e0b", "#92400e"),
@@ -117,9 +111,7 @@ def build_treatment_html(recommendation):
     </div>
     """
 
-# ==========================================
 # 4. LUỒNG XỬ LÝ: CHẨN ĐOÁN VÀ XUẤT BÁO CÁO
-# ==========================================
 def predict_and_report(img):
     # Thứ tự outputs:
     # 0: empty_state | 1: alert_box | 2: result_group | 3: summary_html
@@ -254,9 +246,7 @@ def reset_interface():
         None
     )
 
-# ==========================================
-# 5. GIAO DIỆN NGƯỜI DÙNG (UI GRADIO CHUYÊN NGHIỆP)
-# ==========================================
+# 5. GIAO DIỆN NGƯỜI DÙNG
 custom_css = """
     .gradio-container {
         max-width: 1120px !important;
@@ -411,9 +401,7 @@ with gr.Blocks() as demo:
     cam_reset_btn.click(fn=reset_interface, inputs=None, outputs=reset_outputs)
     up_reset_btn.click(fn=reset_interface, inputs=None, outputs=reset_outputs)
 
-# ==========================================
 # 6. KHỞI CHẠY MÁY CHỦ
-# ==========================================
 if __name__ == "__main__":
     demo.launch(
         server_name="0.0.0.0",
