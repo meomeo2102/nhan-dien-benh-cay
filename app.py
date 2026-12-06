@@ -1,17 +1,37 @@
+import os
+
+# Tối ưu TensorFlow cho môi trường CPU ít lõi & RAM giới hạn (Render Free Tier)
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+os.environ["TF_ENABLE_ONEDNN_OPTS"] = "1"
+
 import gradio as gr
 import tensorflow as tf
 import numpy as np
 from PIL import Image
 from datetime import datetime, timezone, timedelta
 import html
-import os
 import tempfile
+
+# Giới hạn luồng CPU để tránh nghẽn chuyển ngữ cảnh (thread thrashing) trên Render
+try:
+    tf.config.threading.set_intra_op_parallelism_threads(2)
+    tf.config.threading.set_inter_op_parallelism_threads(1)
+except RuntimeError:
+    pass
 
 # Múi giờ Việt Nam (UTC+7) để hiển thị đúng giờ trên máy chủ đám mây (Render chạy UTC)
 VN_TZ = timezone(timedelta(hours=7))
 
-# 1. TẢI MÔ HÌNH AI (39 Classes)
-model = tf.keras.models.load_model('best_plant_model.keras')
+# 1. TẢI MÔ HÌNH AI (compile=False giúp giảm RAM và khởi động nhanh hơn đáng kể)
+model = tf.keras.models.load_model('best_plant_model.keras', compile=False)
+
+# Biên dịch sẵn đồ thị suy luận bằng @tf.function (nhanh hơn model.predict() 3-5 lần và không rò rỉ RAM)
+@tf.function(reduce_retracing=True)
+def fast_infer(img_tensor):
+    return model(img_tensor, training=False)
+
+# Warm-up 1 lần ngay khi khởi động server để lượt phân tích đầu tiên không bị khựng
+_ = fast_infer(tf.zeros((1, 224, 224, 3), dtype=tf.float32))
 
 # 2. KHAI BÁO DANH SÁCH 39 LỚP VÀ TỪ ĐIỂN PHÁC ĐỒ ĐIỀU TRỊ
 class_names = [
@@ -29,7 +49,6 @@ class_names = [
     'ZZ_Khong_Phai_La_Cay'
 ]
 
-# Từ điển ánh xạ đầy đủ 100% các nhóm bệnh sang phác đồ điều trị
 treatment_dict = {
     "Khỏe mạnh": "🌱 Cây đang phát triển tốt! Tiếp tục duy trì chế độ dinh dưỡng, tưới tiêu hợp lý và thường xuyên theo dõi để phòng bệnh.",
     "Bệnh vảy đen": "🍂 Thu gom và tiêu hủy lá rụng, cành bệnh để cắt nguồn nấm. Tỉa tán thông thoáng và phun thuốc trừ nấm chứa hoạt chất Captan hoặc Mancozeb.",
@@ -60,7 +79,7 @@ def get_treatment(disease_name):
             return treatment
     return "Nông dân cần cách ly phần bị viêm nhiễm, đảm bảo thoát nước tốt và mang mẫu lá đến trạm khuyến nông gần nhất để được hỗ trợ chuyên sâu."
 
-# 3. HÀM TẠO THẺ HIỂN THỊ HTML (ĐẶT MÀU CHỮ CỐ ĐỊNH CHỐNG LỖI DARK MODE)
+# 3. HÀM TẠO THẺ HIỂN THỊ HTML
 def build_alert_html(title, message, level="warning"):
     palette = {
         "warning": ("#fffbeb", "#f59e0b", "#92400e", "#78350f"),
@@ -115,7 +134,7 @@ def build_treatment_html(recommendation):
     </div>
     """
 
-# 4. LUỒNG XỬ LÝ: CHẨN ĐOÁN VÀ XUẤT BÁO CÁO
+# 4. LUỒNG XỬ LÝ: CHẨN ĐOÁN NHANH VÀ XUẤT BÁO CÁO
 def predict_and_report(img):
     if img is None:
         return (
@@ -132,16 +151,15 @@ def predict_and_report(img):
             "",
             None,
             "",
-            None
+            gr.update(value=None, visible=False)
         )
 
     try:
-        # Tiền xử lý (tầng preprocess_input của MobileNetV2 đã tích hợp sẵn trong model)
-        img_resized = img.convert("RGB").resize((224, 224))
-        img_array = tf.expand_dims(tf.keras.utils.img_to_array(img_resized), 0)
+        img_resized = img.convert("RGB").resize((224, 224), Image.Resampling.BILINEAR)
+        img_array = np.asarray(img_resized, dtype=np.float32)[None, ...]
+        img_tensor = tf.convert_to_tensor(img_array, dtype=tf.float32)
 
-        # Dự đoán
-        predictions = model.predict(img_array, verbose=0)[0]
+        predictions = fast_infer(img_tensor).numpy()[0]
         predicted_idx = int(np.argmax(predictions))
         top_disease = class_names[predicted_idx]
         confidence = float(predictions[predicted_idx])
@@ -162,7 +180,7 @@ def predict_and_report(img):
                 "",
                 None,
                 "",
-                None
+                gr.update(value=None, visible=False)
             )
 
         if confidence < 0.45:
@@ -180,11 +198,13 @@ def predict_and_report(img):
                 "",
                 None,
                 "",
-                None
+                gr.update(value=None, visible=False)
             )
 
-        # Kết quả hợp lệ
-        confidences = {class_names[i]: float(predictions[i]) for i in range(38)}
+        leaf_probs = predictions[:38]
+        top3_indices = np.argsort(leaf_probs)[-3:][::-1]
+        confidences = {class_names[int(i)]: float(leaf_probs[int(i)]) for i in top3_indices}
+
         recommendation = get_treatment(top_disease)
         now_vn = datetime.now(VN_TZ)
         timestamp_str = now_vn.strftime('%d/%m/%Y %H:%M:%S')
@@ -216,7 +236,7 @@ def predict_and_report(img):
             build_summary_html(top_disease, confidence * 100, timestamp_str),
             confidences,
             build_treatment_html(recommendation),
-            report_filename
+            gr.update(value=report_filename, visible=True)
         )
 
     except Exception as e:
@@ -230,7 +250,7 @@ def predict_and_report(img):
             "",
             None,
             "",
-            None
+            gr.update(value=None, visible=False)
         )
 
 def reset_interface():
@@ -243,10 +263,35 @@ def reset_interface():
         "",
         None,
         "",
-        None
+        gr.update(value=None, visible=False)
     )
 
-# 5. GIAO DIỆN NGƯỜI DÙNG (ÉP CHẾ ĐỘ SÁNG ĐỒNG NHẤT TRÊN CẢ MÁY BẬT DARK MODE)
+# 5. SCRIPT TỐI ƯU CAMERA DI ĐỘNG (MỞ THẲNG CAMERA SAU & GIỚI HẠN 720p CHỐNG LAG)
+custom_head = """
+<script>
+(function () {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    const origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = function (constraints) {
+        if (constraints && constraints.video) {
+            const baseVideo = (typeof constraints.video === 'object') ? { ...constraints.video } : {};
+            // Nếu chưa chọn cụ thể deviceId (lúc mới mở camera) -> ưu tiên mở thẳng Camera sau
+            if (!baseVideo.deviceId && !baseVideo.facingMode) {
+                baseVideo.facingMode = { ideal: "environment" };
+            }
+            // Giới hạn độ phân giải xem trước vừa phải (720p, 24fps) giúp điện thoại mượt, không lag
+            if (!baseVideo.width) baseVideo.width = { ideal: 720, max: 1280 };
+            if (!baseVideo.height) baseVideo.height = { ideal: 720, max: 1280 };
+            if (!baseVideo.frameRate) baseVideo.frameRate = { ideal: 24, max: 30 };
+            return origGetUserMedia({ ...constraints, video: baseVideo }).catch(() => origGetUserMedia(constraints));
+        }
+        return origGetUserMedia(constraints);
+    };
+})();
+</script>
+"""
+
+# 6. GIAO DIỆN NGƯỜI DÙNG
 custom_css = """
     :root, .dark {
         --body-background-fill: #f8fafc !important;
@@ -260,6 +305,14 @@ custom_css = """
         --block-border-color: #e2e8f0 !important;
         --border-color-primary: #cbd5e1 !important;
         --panel-background-fill: #ffffff !important;
+        --table-odd-background-fill: #ffffff !important;
+        --table-even-background-fill: #f8fafc !important;
+        --table-text-color: #0f172a !important;
+        --link-text-color: #15803d !important;
+        --button-secondary-background-fill: #e2e8f0 !important;
+        --button-secondary-background-fill-hover: #cbd5e1 !important;
+        --button-secondary-text-color: #0f172a !important;
+        --button-secondary-border-color: #cbd5e1 !important;
     }
     body, .gradio-container {
         background: #f8fafc !important;
@@ -269,6 +322,11 @@ custom_css = """
         max-width: 1120px !important;
         margin: 0 auto !important;
         font-family: 'Segoe UI', Roboto, Arial, sans-serif !important;
+    }
+    /* Tắt hiệu ứng lật gương (mirror) mặc định của Gradio để camera sau không bị ngược hướng */
+    video, .webcam video, .image-container video {
+        transform: scaleX(1) !important;
+        -webkit-transform: scaleX(1) !important;
     }
     .hero-banner {
         background: linear-gradient(135deg, #14532d 0%, #166534 55%, #15803d 100%) !important;
@@ -325,6 +383,24 @@ custom_css = """
         color: #15803d !important;
         font-weight: 700 !important;
     }
+    .label-box, .label-box * {
+        color: #0f172a !important;
+    }
+    .download-report-btn {
+        background: #ecfdf5 !important;
+        color: #065f46 !important;
+        border: 1.5px solid #10b981 !important;
+        font-weight: 700 !important;
+        border-radius: 10px !important;
+        margin-top: 6px !important;
+    }
+    .download-report-btn:hover {
+        background: #d1fae5 !important;
+        color: #064e3b !important;
+    }
+    .download-report-btn span, .download-report-btn a {
+        color: #065f46 !important;
+    }
     .empty-state-box {
         background: #f8fafc !important;
         border: 2px dashed #cbd5e1 !important;
@@ -353,7 +429,7 @@ EMPTY_STATE_HTML = """
         Sẵn sàng chẩn đoán bệnh cây trồng
     </div>
     <div style="font-size: 13.5px; line-height: 1.5; max-width: 380px; margin: 0 auto; color: #475569 !important;">
-        Chụp ảnh mặt lá bằng camera điện thoại hoặc tải ảnh từ thư viện ở cột bên trái, sau đó nhấn
+        Chụp ảnh mặt lá bằng camera sau điện thoại hoặc tải ảnh từ thư viện ở cột bên trái, sau đó nhấn
         <strong style="color: #0f172a !important;">Phân tích &amp; Chẩn đoán</strong> để xem kết quả, phác đồ điều trị và tải báo cáo.
     </div>
 </div>
@@ -378,7 +454,7 @@ with gr.Blocks() as demo:
             gr.Markdown("### 1. Cung cấp hình ảnh lá cây")
             with gr.Tabs():
                 with gr.Tab("📷 Chụp bằng Điện thoại"):
-                    cam_input = gr.Image(type="pil", sources=["webcam"], label="Camera thiết bị")
+                    cam_input = gr.Image(type="pil", sources=["webcam"], label="Camera sau thiết bị")
                     with gr.Row():
                         cam_btn = gr.Button("🔍 Phân tích & Chẩn đoán", variant="primary", scale=3)
                         cam_reset_btn = gr.Button("🔄 Làm mới", variant="secondary", scale=1)
@@ -396,9 +472,17 @@ with gr.Blocks() as demo:
 
             with gr.Column(visible=False) as result_group:
                 summary_html = gr.HTML(value="")
-                label_output = gr.Label(num_top_classes=3, label="📊 Top 3 xác suất dự đoán")
+                label_output = gr.Label(
+                    num_top_classes=3,
+                    label="📊 Top 3 xác suất dự đoán",
+                    elem_classes=["label-box"]
+                )
                 treatment_html = gr.HTML(value="")
-                file_output = gr.File(label="📥 Tải Báo Cáo Kỹ Thuật (.TXT)", interactive=False)
+                download_btn = gr.DownloadButton(
+                    label="📥 Tải Báo Cáo Kỹ Thuật (.TXT)",
+                    visible=False,
+                    elem_classes=["download-report-btn"]
+                )
 
     gr.HTML("""
     <div class="app-footer">
@@ -413,7 +497,7 @@ with gr.Blocks() as demo:
         summary_html,
         label_output,
         treatment_html,
-        file_output,
+        download_btn,
     ]
     reset_outputs = [cam_input, up_input] + result_outputs
 
@@ -422,11 +506,12 @@ with gr.Blocks() as demo:
     cam_reset_btn.click(fn=reset_interface, inputs=None, outputs=reset_outputs)
     up_reset_btn.click(fn=reset_interface, inputs=None, outputs=reset_outputs)
 
-# 6. KHỞI CHẠY MÁY CHỦ
+# 7. KHỞI CHẠY MÁY CHỦ
 if __name__ == "__main__":
-    demo.launch(
+    demo.queue(max_size=10, default_concurrency_limit=1).launch(
         server_name="0.0.0.0",
         server_port=int(os.environ.get("PORT", 10000)),
         css=custom_css,
+        head=custom_head,
         theme=gr.themes.Soft(primary_hue="green", neutral_hue="slate")
     )
