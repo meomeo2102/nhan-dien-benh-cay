@@ -1,11 +1,13 @@
 import os
 import gc
 
-# Tối ưu TensorFlow tối đa cho container RAM 512MB & 0.1 vCPU (Render Free Tier)
+# Tối ưu RAM nghiêm ngặt cho container 512MB & 0.1 vCPU (Render Free Tier)
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 os.environ["TF_NUM_INTRAOP_THREADS"] = "1"
 os.environ["TF_NUM_INTEROP_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MALLOC_TRIM_THRESHOLD_"] = "65536"
 
 import gradio as gr
 import tensorflow as tf
@@ -24,50 +26,31 @@ except RuntimeError:
 # Múi giờ Việt Nam (UTC+7)
 VN_TZ = timezone(timedelta(hours=7))
 
-# 1. TẢI MÔ HÌNH & CHUYỂN SANG TFLITE TRONG RAM (NHANH HƠN 5-10 LẦN, GIẢM MẠNH RAM TRÊN RENDER)
-_raw_model = tf.keras.models.load_model('best_plant_model.keras', compile=False)
+# 1. TẢI MÔ HÌNH SIÊU NHẸ
 _tflite_interpreter = None
 _tflite_input_idx = None
 _tflite_output_idx = None
-_keras_fallback_model = None
+_keras_model = None
 
-try:
-    # Tách nhánh suy luận thuần (bỏ lớp Data Augmentation chỉ dùng lúc train để tương thích 100% TFLite)
-    _backbone = next(l for l in _raw_model.layers if 'mobilenetv2' in l.name.lower())
-    _gap = next(l for l in _raw_model.layers if isinstance(l, tf.keras.layers.GlobalAveragePooling2D))
-    _dense = next(l for l in _raw_model.layers if isinstance(l, tf.keras.layers.Dense))
-
-    _inp = tf.keras.Input(shape=(224, 224, 3), dtype=tf.float32)
-    _x = tf.keras.applications.mobilenet_v2.preprocess_input(_inp)
-    _x = _backbone(_x, training=False)
-    _x = _gap(_x)
-    _out = _dense(_x)
-    _infer_model = tf.keras.Model(_inp, _out)
-
-    _converter = tf.lite.TFLiteConverter.from_keras_model(_infer_model)
-    _converter.optimizations = [tf.lite.Optimize.DEFAULT]
-    _tflite_bytes = _converter.convert()
-
-    _tflite_interpreter = tf.lite.Interpreter(model_content=_tflite_bytes, num_threads=1)
+if os.path.exists("best_plant_model.tflite"):
+    _tflite_interpreter = tf.lite.Interpreter(model_path="best_plant_model.tflite", num_threads=1)
     _tflite_interpreter.allocate_tensors()
     _tflite_input_idx = _tflite_interpreter.get_input_details()[0]["index"]
     _tflite_output_idx = _tflite_interpreter.get_output_details()[0]["index"]
+    print("[INFO] Đang chạy mô hình TFLite (tiết kiệm RAM tối đa).")
+else:
+    _keras_model = tf.keras.models.load_model("best_plant_model.keras", compile=False)
+    print("[INFO] Đang chạy mô hình Keras trực tiếp (compile=False, 1-thread).")
 
-    # Giải phóng hoàn toàn Keras model khỏi RAM để tránh tràn 512MB gây lag trên Render
-    del _raw_model, _infer_model, _converter, _tflite_bytes
-    gc.collect()
-    print("[INFO] Đã kích hoạt chế độ suy luận siêu tốc TFLite (1-thread, tiết kiệm RAM).")
-except Exception as _e:
-    print(f"[WARN] Dùng chế độ Keras trực tiếp (không chuyển TFLite): {_e}")
-    _keras_fallback_model = _raw_model
-    gc.collect()
+gc.collect()
 
 def run_inference(img_array_f32):
     if _tflite_interpreter is not None:
         _tflite_interpreter.set_tensor(_tflite_input_idx, img_array_f32)
         _tflite_interpreter.invoke()
         return _tflite_interpreter.get_tensor(_tflite_output_idx)[0]
-    return _keras_fallback_model(img_array_f32, training=False).numpy()[0]
+    # Gọi trực tiếp model(..., training=False) nhanh hơn model.predict() và không tốn thêm RAM
+    return _keras_model(img_array_f32, training=False).numpy()[0]
 
 # 2. DANH SÁCH 39 LỚP VÀ TỪ ĐIỂN PHÁC ĐỒ ĐIỀU TRỊ
 class_names = [
